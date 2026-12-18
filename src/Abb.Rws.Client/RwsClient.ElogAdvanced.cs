@@ -24,11 +24,14 @@ public sealed partial class RwsClient
     /// <summary>把原始事件日志保存到控制器文件系统。path 必须是 fileservice URI。</summary>
     public async Task<string?> SaveEventLogRawAsync(string path, CancellationToken ct = default)
     {
-        var form = new Dictionary<string, string> { ["path"] = path };
-        var resource = Version == RwsProtocolVersion.Rws2
+        await EnsureOperationReadyAsync(RwsOperationType.FileWrite, ct).ConfigureAwait(false);
+        var normalized = RwsFilePolicy.Validate(path, _options, FileAccessKind.Write);
+        var form = new Dictionary<string, string> { ["path"] = normalized };
+        var resource = IsRws2Family
             ? "rw/elog/saveraw"
             : "rw/elog?action=saveraw";
         var result = await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
+        RecordAudit("EventLog", "SaveRaw", normalized, true);
         return result.Location;
     }
 }

@@ -18,7 +18,12 @@ public sealed record RobTarget(double[] TransMm, double[] RotQuaternion, double[
 
 /// <summary>IO 信号状态。</summary>
 public sealed record AbbSignal(string Name, string Type, string LValue, string? LState,
-    string? AccessLevel = null, string? WriteAccess = null);
+    string? AccessLevel = null, string? WriteAccess = null)
+{
+    /// <summary>控制器返回的原始字段（随 RobotWare 版本变化的字段也会保留）。</summary>
+    public IReadOnlyDictionary<string, string> RawValues { get; set; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+}
 
 /// <summary>RAPID 持久变量描述。</summary>
 public sealed record RapidSymbol(string SymbolUrl, string Name, string DataType, int Dimensions, string? TypeUrl);
@@ -33,7 +38,27 @@ public sealed record AbbEventLogEntry(
     string Description,
     string Consequences,
     string Causes,
-    string Actions);
+    string Actions)
+{
+    /// <summary>解析后的时间戳（DateTimeOffset，避免时区和夏令时问题）。</summary>
+    public DateTimeOffset? Timestamp { get; set; }
+
+    /// <summary>严重等级（由 MessageType 映射，原始值保留在 MessageType）。</summary>
+    public EventSeverity Severity { get; set; }
+
+    /// <summary>日志域编号。</summary>
+    public int Domain { get; set; }
+
+    /// <summary>是否已确认。</summary>
+    public bool IsAcknowledged { get; set; }
+
+    /// <summary>控制器原始字段。</summary>
+    public IReadOnlyDictionary<string, string> RawValues { get; set; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>控制器返回码（与 Code 相同，便于与异常模型统一）。</summary>
+    public long ControllerCode => Code;
+}
 
 /// <summary>文件或目录信息。</summary>
 public sealed record AbbFileInfo(string Name, bool IsDirectory, long? Size);
@@ -260,7 +285,7 @@ public sealed record RwsSubscriptionResource(string ResourcePath, int Priority =
 
     public static RwsSubscriptionResource Signal(string signal, string network = "Local", string device = "DRV_1",
         int priority = 1) =>
-        new($"/rw/iosystem/signals/{network}/{device}/{signal};state", priority);
+        new($"/rw/iosystem/signals/{Internal.RwsPathBuilder.SignalPath(network, device, signal)};state", priority);
 
     public static RwsSubscriptionResource RapidVariable(string symbol, string task = "T_ROB1",
         int priority = 2) =>
@@ -284,5 +309,20 @@ public sealed record RwsSubscriptionEntry(int Index, string ResourcePath);
 public sealed record RwsEvent(string Type, string? Title, string? Href, IReadOnlyDictionary<string, string> Values)
 {
     public string? Value(string key) => Values.TryGetValue(key, out var value) ? value : null;
+
+    /// <summary>客户端接收序号（从 1 开始递增），用于发现事件丢失。</summary>
+    public long Sequence { get; set; }
+
+    /// <summary>客户端接收时间（UTC）。</summary>
+    public DateTimeOffset ReceivedAt { get; set; }
+
+    /// <summary>控制器时间（若事件包含 tstamp）。</summary>
+    public DateTimeOffset? ControllerTime { get; set; }
+
+    /// <summary>是否为创建订阅（或重连后重建订阅）时返回的初始事件。</summary>
+    public bool IsInitialEvent { get; set; }
+
+    /// <summary>重连后返回的事件，期间可能发生事件丢失。</summary>
+    public bool PossibleEventLoss { get; set; }
 }
 

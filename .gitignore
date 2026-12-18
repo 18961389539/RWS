@@ -3,4 +3,7 @@ obj/
 .vs/
 *.user
 *.suo
+artifacts/
+TestResults/
+docs/_site/
 tests/Abb.Rws.Client.MoveTest/state.json

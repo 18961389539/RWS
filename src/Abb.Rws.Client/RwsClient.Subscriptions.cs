@@ -6,7 +6,8 @@ namespace Abb.Rws.Client;
 public sealed partial class RwsClient
 {
     /// <summary>
-    /// 创建 WebSocket 订阅。返回的对象通过 <see cref="RwsSubscription.Events"/> 推送事件。
+    /// 创建 WebSocket 订阅。返回的对象通过 <see cref="RwsSubscription.Events"/> 推送事件；
+    /// 断线后会自动重建订阅组并重新读取当前状态。
     /// </summary>
     public async Task<RwsSubscription> SubscribeAsync(IReadOnlyList<RwsSubscriptionResource> resources,
         CancellationToken ct = default)
@@ -17,66 +18,51 @@ public sealed partial class RwsClient
         }
 
         // RWS 要求先列出全部 resources 索引，再给出索引对应的资源路径。
-        var body = new StringBuilder();
+        var bodyBuilder = new StringBuilder();
         for (var i = 0; i < resources.Count; i++)
         {
-            body.Append("resources=").Append(i + 1).Append('&');
+            bodyBuilder.Append("resources=").Append(i + 1).Append('&');
         }
 
         for (var i = 0; i < resources.Count; i++)
         {
             var index = i + 1;
-            body.Append(index).Append('=').Append(Uri.EscapeDataString(resources[i].ResourcePath))
+            bodyBuilder.Append(index).Append('=').Append(Uri.EscapeDataString(resources[i].ResourcePath))
                 .Append('&').Append(index).Append("-p=").Append(resources[i].Priority)
                 .Append('&');
         }
 
-        var result = await _protocol.PostRawAsync("subscription", body.ToString().TrimEnd('&'), ct)
-            .ConfigureAwait(false);
+        var body = bodyBuilder.ToString().TrimEnd('&');
 
-        var initialEvents = result.Items.Select(ToEvent).ToList();
-        var wsUrl = result.Location
-                    ?? FindFirst(result.RawBody, @"(wss?://[^""<\s]+)")
-                    ?? (result.SelfHref?.StartsWith("ws", StringComparison.OrdinalIgnoreCase) == true
-                        ? result.SelfHref
-                        : null);
-        if (string.IsNullOrEmpty(wsUrl))
+        async Task<SubscriptionConnection> CreateConnectionAsync(CancellationToken token)
         {
-            throw new RwsException("订阅创建成功，但响应中没有 WebSocket 地址");
-        }
-
-        var groupPath = FindFirst(result.RawBody, @"href=""(subscription/\d+)""");
-        if (groupPath is null)
-        {
-            var id = FindFirst(wsUrl, @"/poll/(\d+)");
-            if (id is not null)
+            var result = await _protocol.PostRawAsync("subscription", body, token).ConfigureAwait(false);
+            var initialEvents = result.Items.Select(ToEvent).ToList();
+            var wsUrl = result.Location
+                        ?? FindFirst(result.RawBody, @"(wss?://[^""<\s]+)")
+                        ?? (result.SelfHref?.StartsWith("ws", StringComparison.OrdinalIgnoreCase) == true
+                            ? result.SelfHref
+                            : null);
+            if (string.IsNullOrEmpty(wsUrl))
             {
-                groupPath = $"subscription/{id}";
+                throw new RwsException("订阅创建成功，但响应中没有 WebSocket 地址");
             }
-        }
 
-        try
-        {
-            return await RwsSubscription.ConnectAsync(_protocol, wsUrl, groupPath, initialEvents,
-                _verifyCertificate, ct).ConfigureAwait(false);
-        }
-        catch
-        {
-            // 连接失败时清理已创建但无人使用的订阅组，否则控制器的订阅服务会被占用。
-            if (groupPath is not null)
+            var groupPath = FindFirst(result.RawBody, @"href=""(subscription/\d+)""");
+            if (groupPath is null)
             {
-                try
+                var id = FindFirst(wsUrl, @"/poll/(\d+)");
+                if (id is not null)
                 {
-                    await _protocol.DeleteAsync(groupPath, CancellationToken.None).ConfigureAwait(false);
-                }
-                catch
-                {
-                    // 控制器可能已自行清理
+                    groupPath = $"subscription/{id}";
                 }
             }
 
-            throw;
+            return new SubscriptionConnection(wsUrl, groupPath, initialEvents);
         }
+
+        return await RwsSubscription.ConnectAsync(_protocol, _options, CreateConnectionAsync,
+            _verifyCertificate, ct).ConfigureAwait(false);
     }
 
     /// <summary>列出当前客户端的活动订阅组。</summary>

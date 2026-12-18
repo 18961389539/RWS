@@ -72,14 +72,15 @@ public sealed partial class RwsClient
         return (item.Value("mode") ?? string.Empty).Trim('"');
     }
 
-    /// <summary>设置非运动执行模式。</summary>
-    public Task SetNonMotionExecutionModeAsync(string mode, CancellationToken ct = default)
+    /// <summary>设置非运动执行模式。需要 ConfigWrite 授权。</summary>
+    public async Task SetNonMotionExecutionModeAsync(string mode, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.ConfigWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["mode"] = mode };
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? "rw/motionsystem/nonmotionexecution"
             : "rw/motionsystem/nonmotionexecution?action=set-mode";
-        return _protocol.PostAsync(resource, form, ct);
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
     /// <summary>读取机械单元各轴状态。</summary>
@@ -165,17 +166,18 @@ public sealed partial class RwsClient
     /// <summary>读取机械单元柔顺引导（Lead-through）状态。</summary>
     public async Task<string> GetMechUnitLeadThroughAsync(string mechUnit, CancellationToken ct = default)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? $"rw/motionsystem/mechunits/{Escape(mechUnit)}/lead-through"
             : $"rw/motionsystem/mechunits/{Escape(mechUnit)}?resource=lead-through";
         var item = (await _protocol.GetAsync(resource, ct).ConfigureAwait(false)).First();
         return item.Value("status") ?? string.Empty;
     }
 
-    /// <summary>设置柔顺引导（Lead-through）状态。高风险，会改变机器人柔顺行为。</summary>
-    public Task SetMechUnitLeadThroughAsync(string mechUnit, string status,
+    /// <summary>设置柔顺引导（Lead-through）状态。高风险，会改变机器人柔顺行为；需要 Motion 授权。</summary>
+    public async Task SetMechUnitLeadThroughAsync(string mechUnit, string status,
         bool disableAutoLoadCompensation = false, string? softness = null, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.Motion, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string>
         {
             ["status"] = status,
@@ -186,10 +188,10 @@ public sealed partial class RwsClient
             form["softness"] = softness;
         }
 
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? $"rw/motionsystem/mechunits/{Escape(mechUnit)}/lead-through"
             : $"rw/motionsystem/mechunits/{Escape(mechUnit)}/lead-through?action=set";
-        return _protocol.PostAsync(resource, form, ct);
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
     /// <summary>读取 SMB（串行测量板）数据。</summary>
@@ -217,15 +219,16 @@ public sealed partial class RwsClient
 
     /// <summary>
     /// SingleUserLin 精细校准。每个点包含 8 个值 [x,y,z,q1,q2,q3,q4,axis-value]，至少 3 个点。
-    /// 极高风险，会改写机器人校准数据。
+    /// 极高风险，会改写机器人校准数据；需要 Calibration 授权，建议使用
+    /// <see cref="CalibrateSingleUserLinWithRollbackAsync"/> 以获得备份、模拟和失败恢复。
     /// </summary>
-    public Task CalibrateSingleUserLinAsync(string mechUnit, double tolerance,
+    public async Task CalibrateSingleUserLinAsync(string mechUnit, double tolerance,
         IReadOnlyList<double[]> points, CancellationToken ct = default)
     {
-        if (points.Count < 3)
-        {
-            throw new ArgumentException("至少需要 3 个校准点", nameof(points));
-        }
+        ArgumentNullException.ThrowIfNull(points);
+        await EnsureOperationReadyAsync(RwsOperationType.Calibration, ct).ConfigureAwait(false);
+        var validation = ValidateCalibrationPoints(tolerance, points);
+        PoseValidator.ThrowIfInvalid("SingleUserLin 校准", validation.Checks, RwsOperationType.Calibration, BaseUri);
 
         var form = new Dictionary<string, string>
         {
@@ -236,16 +239,12 @@ public sealed partial class RwsClient
         for (var index = 0; index < points.Count; index++)
         {
             var point = points[index];
-            if (point.Length != 8)
-            {
-                throw new ArgumentException("每个校准点必须包含 8 个值", nameof(points));
-            }
-
             form[$"point{index + 1}"] =
                 "[" + string.Join(", ", point.Select(value => value.ToString(CultureInfo.InvariantCulture))) + "]";
         }
 
-        return _protocol.PostAsync($"rw/motionsystem/mechunits/{Escape(mechUnit)}/calib", form, ct);
+        await _protocol.PostAsync($"rw/motionsystem/mechunits/{Escape(mechUnit)}/calib", form, ct)
+            .ConfigureAwait(false);
     }
 
     /// <summary>读取任务驱动的机械单元。</summary>
@@ -332,14 +331,15 @@ public sealed partial class RwsClient
             ParseInt(item.Value("level")));
     }
 
-    /// <summary>启用/停用碰撞预测（Collision Prediction）。</summary>
-    public Task SetCollisionPredictionModeAsync(bool enabled, CancellationToken ct = default)
+    /// <summary>启用/停用碰撞预测（Collision Prediction）。需要 ConfigWrite 授权。</summary>
+    public async Task SetCollisionPredictionModeAsync(bool enabled, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.ConfigWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["mode"] = enabled ? "true" : "false" };
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? "rw/motionsystem/collisionprediction"
             : "rw/motionsystem/motionsupervision?action=set-colpred-mode";
-        return _protocol.PostAsync(resource, form, ct);
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
     /// <summary>读取系统能耗状态。</summary>
@@ -389,10 +389,19 @@ public sealed partial class RwsClient
         CancellationToken ct = default) =>
         SetMechUnitAttributeAsync(mechUnit, new Dictionary<string, string> { ["coord-system"] = coordSystem }, ct);
 
-    /// <summary>设置机械单元单轴姿态。高风险，会改写轴坐标系。</summary>
-    public Task SetMechUnitAxisPoseAsync(string mechUnit, int axis, double x, double y, double z,
+    /// <summary>设置机械单元单轴姿态。高风险，会改写轴坐标系；需要 Motion 授权。</summary>
+    public async Task SetMechUnitAxisPoseAsync(string mechUnit, int axis, double x, double y, double z,
         double q1, double q2, double q3, double q4, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.Motion, ct).ConfigureAwait(false);
+        var checks = new List<RwsOperationCheck>
+        {
+            new("AxisPose.Trans.Finite", new[] { x, y, z }.All(double.IsFinite), "平移分量必须为有限值")
+        };
+        checks.AddRange(PoseValidator.ValidateQuaternion([q1, q2, q3, q4], _options.QuaternionTolerance,
+            "AxisPose.Quaternion"));
+        PoseValidator.ThrowIfInvalid("设置机械单元轴姿态", checks, RwsOperationType.Motion, BaseUri);
+
         var form = new Dictionary<string, string>
         {
             ["x"] = x.ToString(CultureInfo.InvariantCulture),
@@ -403,17 +412,18 @@ public sealed partial class RwsClient
             ["q3"] = q3.ToString(CultureInfo.InvariantCulture),
             ["q4"] = q4.ToString(CultureInfo.InvariantCulture)
         };
-        return _protocol.PostAsync(
-            $"rw/motionsystem/mechunits/{Escape(mechUnit)}/axes/{axis}/pose", form, ct);
+        await _protocol.PostAsync(
+            $"rw/motionsystem/mechunits/{Escape(mechUnit)}/axes/{axis}/pose", form, ct).ConfigureAwait(false);
     }
 
-    private Task SetMechUnitAttributeAsync(string mechUnit, IReadOnlyDictionary<string, string> form,
+    private async Task SetMechUnitAttributeAsync(string mechUnit, IReadOnlyDictionary<string, string> form,
         CancellationToken ct)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
+        await EnsureOperationReadyAsync(RwsOperationType.Motion, ct).ConfigureAwait(false);
+        var resource = IsRws2Family
             ? $"rw/motionsystem/mechunits/{Escape(mechUnit)}"
             : $"rw/motionsystem/mechunits/{Escape(mechUnit)}?action=set";
-        return _protocol.PostAsync(resource, form, ct);
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
     private static bool IsIntegratedUnit(string? value) =>
@@ -421,26 +431,72 @@ public sealed partial class RwsClient
         !value.StartsWith("No", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// 点动机械单元。RWS 2.0 的 /jog 资源；只能在手动模式、按住使能键时使用。
-    /// 本方法未做模式检查，调用方必须自行确保安全。
+    /// 点动机械单元（ROB_1）。执行运动安全门检查与参数校验；需要 Motion 授权。
+    /// MotionExecutionMode.Simulation 下只校验和记录请求，不发送真实运动指令。
     /// </summary>
     public Task JogAsync(double axis1, double axis2, double axis3, double axis4, double axis5, double axis6,
+        int configurationCount = 0, string incrementMode = "None", CancellationToken ct = default) =>
+        JogAsync("ROB_1", [axis1, axis2, axis3, axis4, axis5, axis6], configurationCount, incrementMode, ct);
+
+    /// <summary>点动指定机械单元。</summary>
+    public async Task JogAsync(string mechUnit, double[] axes, int configurationCount = 0,
+        string incrementMode = "None", CancellationToken ct = default)
+    {
+        await JogWithResultAsync(mechUnit, axes, configurationCount, incrementMode, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>点动指定机械单元并返回执行/预览结果。</summary>
+    public async Task<MotionExecutionResult> JogWithResultAsync(string mechUnit, double[] axes,
         int configurationCount = 0, string incrementMode = "None", CancellationToken ct = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mechUnit);
+        ArgumentNullException.ThrowIfNull(axes);
+        await EnsureOperationReadyAsync(RwsOperationType.Motion, ct).ConfigureAwait(false);
+
+        var parameterChecks = PoseValidator.ValidateJointAxes(axes, _options.JointAxisLimits, "JogAxes");
+        PoseValidator.ThrowIfInvalid("Jog", parameterChecks, RwsOperationType.Motion, BaseUri);
+
+        var safety = await CheckMotionSafetyAsync(mechUnit, ct).ConfigureAwait(false);
+        if (_options.EnforceMotionSafetyGate && !safety.Safe)
+        {
+            RecordAudit("Motion", "Jog", mechUnit, false,
+                string.Join("；", safety.FailedChecks.Select(check => $"{check.Name}({check.Detail})")));
+            throw CreateMotionSafetyException(safety);
+        }
+
         var form = new Dictionary<string, string>
         {
-            ["axis1"] = axis1.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ["axis2"] = axis2.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ["axis3"] = axis3.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ["axis4"] = axis4.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ["axis5"] = axis5.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ["axis6"] = axis6.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ["ccount"] = configurationCount.ToString(),
+            ["axis1"] = axes.ElementAtOrDefault(0).ToString(CultureInfo.InvariantCulture),
+            ["axis2"] = axes.ElementAtOrDefault(1).ToString(CultureInfo.InvariantCulture),
+            ["axis3"] = axes.ElementAtOrDefault(2).ToString(CultureInfo.InvariantCulture),
+            ["axis4"] = axes.ElementAtOrDefault(3).ToString(CultureInfo.InvariantCulture),
+            ["axis5"] = axes.ElementAtOrDefault(4).ToString(CultureInfo.InvariantCulture),
+            ["axis6"] = axes.ElementAtOrDefault(5).ToString(CultureInfo.InvariantCulture),
+            ["ccount"] = configurationCount.ToString(CultureInfo.InvariantCulture),
             ["inc-mode"] = incrementMode
         };
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? "rw/motionsystem/jog"
             : "rw/motionsystem?action=jog";
-        return _protocol.PostAsync(resource, form, ct);
+
+        var simulated = _options.MotionExecutionMode == MotionExecutionMode.Simulation;
+        if (!simulated)
+        {
+            await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
+        }
+
+        var result = new MotionExecutionResult(
+            Executed: !simulated,
+            Simulated: simulated,
+            Operation: "Jog",
+            MechUnit: mechUnit,
+            Safety: safety,
+            Request: form,
+            Joints: new JointTarget(axes, []),
+            Message: simulated ? "仿真模式：未发送真实运动指令" : null);
+        LastMotionExecution = result;
+        RecordAudit("Motion", simulated ? "JogSimulated" : "Jog", mechUnit, true,
+            string.Join(", ", axes.Select(value => value.ToString(CultureInfo.InvariantCulture))));
+        return result;
     }
 }

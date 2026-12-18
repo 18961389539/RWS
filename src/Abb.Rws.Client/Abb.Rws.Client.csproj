@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
@@ -9,6 +9,36 @@
     <AssemblyName>Abb.Rws.Client</AssemblyName>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
+
+    <Version>2.0.0</Version>
+    <PackageId>Abb.Rws.Client</PackageId>
+    <Authors>RWS Contributors</Authors>
+    <Description>ABB RWS 1.0/2.0/2.1 客户端库：连接诊断、操作安全门、控制权租约、RAPID/IO/CFG/文件/DIPC/WebSocket 订阅与高权限隔离。</Description>
+    <PackageTags>ABB;RWS;RobotWare;IRC5;OmniCore;Robot;RAPID;WebSocket;RobotStudio</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/18961389539/RWS</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://github.com/18961389539/RWS</PackageProjectUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="1.1.1" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Abb.Rws.Client.UnitTests" />
+    <InternalsVisibleTo Include="Abb.Rws.Client.ProtocolTests" />
+    <InternalsVisibleTo Include="Abb.Rws.Client.IntegrationTests" />
+  </ItemGroup>
 
 </Project>

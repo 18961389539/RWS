@@ -7,23 +7,39 @@ const string RemotePath = "$HOME/ZZ_MOVE_DELTA.mod";
 var StatePath = Path.GetFullPath(Path.Combine(
     AppContext.BaseDirectory, "..", "..", "..", "state.json"));
 
-var host = args.Length > 0 ? args[0] : "192.168.4.10";
-var mode = args.Length > 1 ? args[1] : "circle";
+var allowDangerous = args.Contains("--confirm", StringComparer.OrdinalIgnoreCase) ||
+                     Environment.GetEnvironmentVariable("RWS_ALLOW_DANGEROUS_TESTS") == "1";
+if (!allowDangerous)
+{
+    Console.WriteLine("危险操作测试已隔离：必须显式添加 --confirm 或设置环境变量 RWS_ALLOW_DANGEROUS_TESTS=1");
+    return;
+}
+
+var positionalArgs = args.Where(arg => !arg.StartsWith("--", StringComparison.Ordinal)).ToArray();
+var host = positionalArgs.Length > 0 ? positionalArgs[0] : "192.168.4.10";
+var mode = positionalArgs.Length > 1 ? positionalArgs[1] : "circle";
+
+RwsClientOptions CreateDangerousOptions() => new()
+{
+    Host = host,
+    AllowAllDangerousOperations = true,
+    // 本测试工具用于真机手工验证，显式确认后沿用原有调用流程
+    EnforceOperationChecks = false,
+    EnforceMotionSafetyGate = false
+};
 
 if (mode.Equals("uas", StringComparison.OrdinalIgnoreCase))
 {
-    if (args.Length < 4)
+    if (positionalArgs.Length < 4)
     {
-        Console.WriteLine("用法: <host> uas <adminUser> <adminPassword>");
+        Console.WriteLine("用法: <host> uas <adminUser> <adminPassword> --confirm");
         return;
     }
 
-    using var admin = await RwsClient.ConnectAsync(new RwsClientOptions
-    {
-        Host = host,
-        Username = args[2],
-        Password = args[3]
-    });
+    var adminOptions = CreateDangerousOptions();
+    adminOptions.Username = positionalArgs[2];
+    adminOptions.Password = positionalArgs[3];
+    using var admin = await RwsClient.ConnectAsync(adminOptions);
     await TestUasAdminAsync(admin);
     return;
 }
@@ -46,7 +62,7 @@ MODULE ZZ_MOVE_DELTA
 ENDMODULE
 """;
 
-using var client = await RwsClient.ConnectAsync(new RwsClientOptions { Host = host });
+using var client = await RwsClient.ConnectAsync(CreateDangerousOptions());
 Console.WriteLine($"连接：{client.Version} {client.BaseUri}");
 
 if (mode.Equals("circle", StringComparison.OrdinalIgnoreCase))

@@ -1,214 +1,74 @@
-using System.Net;
-using System.Net.Http.Headers;
 using System.Text;
 
 namespace Abb.Rws.Client.Internal;
 
 /// <summary>
-/// RWS 2.0：HTTPS + Basic 认证，响应为 XHTML。
+/// RWS 2.0 / 2.1：HTTPS + Basic 认证，响应为 XHTML。
 /// </summary>
-internal sealed class Rws2Protocol : IRwsProtocol
+internal sealed class Rws2Protocol : RwsProtocolBase
 {
-    private const string AcceptHeader = "application/xhtml+xml;v=2.0";
-    private const string FormContentType = "application/x-www-form-urlencoded;v=2.0";
+    private readonly string _preferredVersion;
+    private readonly string _authorizationHeader;
 
-    private readonly HttpClient _http;
-    private readonly CookieContainer _cookies = new();
-
-    public Rws2Protocol(Uri baseUri, string username, string password, bool verifyCertificate, TimeSpan timeout)
+    public Rws2Protocol(Uri baseUri, RwsClientOptions options) : base(baseUri, options)
     {
-        BaseUri = baseUri;
-        var handler = new HttpClientHandler
+        if (baseUri.Scheme != Uri.UriSchemeHttps && !options.AllowBasicAuthOverHttp)
         {
-            CookieContainer = _cookies,
-            UseCookies = true
-        };
-        if (!verifyCertificate)
-        {
-            handler.ServerCertificateCustomValidationCallback = static (_, _, _, _) => true;
+            throw new RwsConnectionException(
+                "RWS 2.0 使用 Basic 认证，禁止在非 HTTPS 连接上发送凭据。请使用 HTTPS 或显式设置 AllowBasicAuthOverHttp=true。")
+            {
+                Category = RwsErrorCategory.Authentication,
+                ControllerAddress = baseUri,
+                SuggestedAction = "使用 https:// 地址，或仅在内网调试时显式允许非 HTTPS Basic 认证"
+            };
         }
 
-        _http = new HttpClient(handler)
-        {
-            BaseAddress = baseUri,
-            Timeout = timeout
-        };
-        var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}"));
-        _http.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", "Basic " + credentials);
-        _http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", AcceptHeader);
+        _preferredVersion = options.Version == RwsProtocolVersion.Rws21 ? "2.1" : "2.0";
+        ApiVersion = _preferredVersion;
+        var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{options.Username}:{options.Password}"));
+        _authorizationHeader = "Basic " + credentials;
     }
 
-    public RwsProtocolVersion Version => RwsProtocolVersion.Rws2;
+    public override RwsProtocolVersion Version =>
+        _preferredVersion == "2.1" ? RwsProtocolVersion.Rws21 : RwsProtocolVersion.Rws2;
 
-    public Uri BaseUri { get; }
+    public override string? ApiVersion { get; protected set; }
 
-    public string? ApiVersion { get; private set; } = "2.0";
+    protected override string FormContentType => "application/x-www-form-urlencoded;v=2.0";
 
-    public CookieContainer Cookies => _cookies;
+    protected override string BinaryContentType => "application/octet-stream;v=2.0";
 
-    public string? CreateWebSocketAuthorization(Uri uri) => null;
+    protected override string DefaultAccept => $"application/xhtml+xml;v={_preferredVersion}";
 
-    public Task<RwsResult> GetAsync(string resource, CancellationToken ct = default) =>
-        GetAsync(resource, null, ct);
+    protected override HttpClient CreateHttpClient(HttpMessageHandler inner, RwsClientOptions options) =>
+        new(inner, disposeHandler: true);
 
-    public async Task<RwsResult> GetAsync(string resource, string? accept, CancellationToken ct = default)
+    public override string? CreateWebSocketAuthorization(Uri uri) => null;
+
+    protected override void PrepareRequest(HttpRequestMessage request, string resource, string? accept)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, Url(resource));
-        ApiVersion = ExtractVersion(accept) ?? "2.0";
-        if (accept is not null)
+        request.Headers.TryAddWithoutValidation("Authorization", _authorizationHeader);
+        var version = ExtractVersion(accept);
+        if (version is not null)
         {
-            request.Headers.TryAddWithoutValidation("Accept", accept);
+            ApiVersion = version;
         }
-
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct)
-            .ConfigureAwait(false);
-        return await ParseResponseAsync(response, ct).ConfigureAwait(false);
-    }
-
-    public async Task<RwsOptionsResult> OptionsAsync(string resource, CancellationToken ct = default)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Options, Url(resource));
-        ApiVersion = "2.0";
-        request.Headers.TryAddWithoutValidation("Accept", AcceptHeader);
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct)
-            .ConfigureAwait(false);
-        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
+        else if (request.Headers.Accept.Count == 0)
         {
-            throw CreateError(response.StatusCode, body);
+            ApiVersion = _preferredVersion;
         }
-
-        var allow = new List<string>();
-        if (response.Content.Headers.TryGetValues("Allow", out var contentAllow))
-        {
-            allow.AddRange(contentAllow);
-        }
-        else if (response.Headers.TryGetValues("Allow", out var headerAllow))
-        {
-            allow.AddRange(headerAllow);
-        }
-
-        var methods = allow
-            .SelectMany(value => value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        return new RwsOptionsResult(methods, body);
     }
 
-    public async Task<RwsResult> PostAsync(string resource, IReadOnlyDictionary<string, string>? form,
-        CancellationToken ct = default)
+    protected override RwsResult ParseBody(string body, HttpResponseMessage response, string resource)
     {
-        ApiVersion = "2.0";
-        using var content = new FormUrlEncodedContent(form ?? new Dictionary<string, string>());
-        content.Headers.ContentType = MediaTypeHeaderValue.Parse(FormContentType);
-        using var response = await _http.PostAsync(Url(resource), content, ct).ConfigureAwait(false);
-        return await ParseResponseAsync(response, ct).ConfigureAwait(false);
-    }
-
-    public async Task<RwsResult> PostRawAsync(string resource, string body, CancellationToken ct = default)
-    {
-        ApiVersion = "2.0";
-        using var content = new StringContent(body, Encoding.UTF8, "application/x-www-form-urlencoded");
-        content.Headers.ContentType = MediaTypeHeaderValue.Parse(FormContentType);
-        using var response = await _http.PostAsync(Url(resource), content, ct).ConfigureAwait(false);
-        return await ParseResponseAsync(response, ct).ConfigureAwait(false);
-    }
-
-    public async Task<RwsResult> PutFormAsync(string resource, IReadOnlyDictionary<string, string> form,
-        CancellationToken ct = default)
-    {
-        ApiVersion = "2.0";
-        using var content = new FormUrlEncodedContent(form);
-        content.Headers.ContentType = MediaTypeHeaderValue.Parse(FormContentType);
-        using var response = await _http.PutAsync(Url(resource), content, ct).ConfigureAwait(false);
-        return await ParseResponseAsync(response, ct).ConfigureAwait(false);
-    }
-
-    public async Task<RwsFileMetadata> HeadAsync(string resource, CancellationToken ct = default)
-    {
-        ApiVersion = "2.0";
-        using var request = new HttpRequestMessage(HttpMethod.Head, Url(resource));
-        request.Headers.TryAddWithoutValidation("Accept", "*/*");
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
-            .ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new RwsException($"读取文件元数据失败：HTTP {(int)response.StatusCode}",
-                (int)response.StatusCode);
-        }
-
-        return new RwsFileMetadata(
-            response.Content.Headers.ContentLength,
-            response.Content.Headers.ContentType?.ToString(),
-            response.Content.Headers.LastModified,
-            response.Headers.ETag?.Tag);
-    }
-
-    public Task<byte[]> GetBytesAsync(string resource, CancellationToken ct = default) =>
-        GetBytesAsync(resource, "*/*", ct);
-
-    public async Task<byte[]> GetBytesAsync(string resource, string? accept, CancellationToken ct = default)
-    {
-        ApiVersion = ExtractVersion(accept) ?? "2.0";
-        using var request = new HttpRequestMessage(HttpMethod.Get, Url(resource));
-        if (accept is not null)
-        {
-            request.Headers.TryAddWithoutValidation("Accept", accept);
-        }
-
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct)
-            .ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-        {
-            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            throw CreateError(response.StatusCode, body);
-        }
-
-        return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-    }
-
-    public async Task PutBytesAsync(string resource, byte[] data, CancellationToken ct = default)
-    {
-        ApiVersion = "2.0";
-        using var content = new ByteArrayContent(data);
-        content.Headers.ContentType = MediaTypeHeaderValue.Parse("application/octet-stream;v=2.0");
-        using var response = await _http.PutAsync(Url(resource), content, ct).ConfigureAwait(false);
-        await ParseResponseAsync(response, ct).ConfigureAwait(false);
-    }
-
-    public async Task DeleteAsync(string resource, CancellationToken ct = default)
-    {
-        ApiVersion = "2.0";
-        using var response = await _http.DeleteAsync(Url(resource), ct).ConfigureAwait(false);
-        await ParseResponseAsync(response, ct).ConfigureAwait(false);
-    }
-
-    private async Task<RwsResult> ParseResponseAsync(HttpResponseMessage response, CancellationToken ct)
-    {
-        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw CreateError(response.StatusCode, body);
-        }
-
         var result = RwsXhtmlParser.Parse(body);
-        result.Location = response.Headers.Location?.ToString();
+        result.RawBody = body;
         return result;
     }
 
-    private static RwsException CreateError(HttpStatusCode statusCode, string body)
+    protected override void ParseErrorBody(string body, out long? code, out string? message)
     {
-        long? code = null;
-        string? message = null;
         RwsXhtmlParser.TryGetError(body, out code, out message);
-
-        if ((int)statusCode == 401)
-        {
-            return new RwsException("RWS 认证失败：用户名或密码错误", 401, code);
-        }
-
-        return new RwsException(message ?? $"RWS 请求失败：HTTP {(int)statusCode} {statusCode}",
-            (int)statusCode, code);
     }
 
     private static string? ExtractVersion(string? accept)
@@ -221,8 +81,4 @@ internal sealed class Rws2Protocol : IRwsProtocol
         var marker = accept.IndexOf(";v=", StringComparison.OrdinalIgnoreCase);
         return marker < 0 ? null : accept[(marker + 3)..].Split(';')[0].Trim();
     }
-
-    private string Url(string resource) => BaseUri.ToString().TrimEnd('/') + "/" + resource.TrimStart('/');
-
-    public void Dispose() => _http.Dispose();
 }

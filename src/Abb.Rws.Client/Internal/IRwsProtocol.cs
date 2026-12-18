@@ -13,6 +13,12 @@ internal interface IRwsProtocol : IDisposable
 
     CookieContainer Cookies { get; }
 
+    RwsCertificateInfo? LastCertificate { get; }
+
+    event Action<RwsRequestInfo>? RequestCompleted;
+
+    event Action<RwsCertificateInfo>? CertificateChanged;
+
     /// <summary>为 WebSocket 握手生成认证头；不需要时返回 null。</summary>
     string? CreateWebSocketAuthorization(Uri uri);
 
@@ -38,4 +44,12 @@ internal interface IRwsProtocol : IDisposable
     Task PutBytesAsync(string resource, byte[] data, CancellationToken ct = default);
 
     Task DeleteAsync(string resource, CancellationToken ct = default);
+
+    /// <summary>流式下载到目标流，支持 Range 续传、进度回调、最大大小限制。</summary>
+    Task<RwsTransferResult> DownloadToStreamAsync(string resource, Stream destination,
+        RwsTransferOptions options, CancellationToken ct = default);
+
+    /// <summary>流式上传源流，支持进度回调、最大大小限制。</summary>
+    Task<RwsTransferResult> UploadFromStreamAsync(string resource, Stream source,
+        RwsTransferOptions options, CancellationToken ct = default);
 }

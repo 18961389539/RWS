@@ -23,43 +23,47 @@ public sealed partial class RwsClient
     public async Task<IoDeviceInfo> GetIoDeviceAsync(string network, string device,
         CancellationToken ct = default)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? $"rw/iosystem/devices/{Escape(network)}/{Escape(device)}"
             : $"rw/iosystem/devices/{Escape(device)}";
         var item = (await _protocol.GetAsync(resource, ct).ConfigureAwait(false)).First();
         return ParseIoDevice(item);
     }
 
-    /// <summary>设置信号仿真状态。需要 Edit 控制权。</summary>
-    public Task SetSignalSimulatedAsync(string signal, bool simulated, string network = "Local",
+    /// <summary>设置信号仿真状态。需要 IoWrite 授权与 Edit 控制权。</summary>
+    public async Task SetSignalSimulatedAsync(string signal, bool simulated, string network = "Local",
         string device = "DRV_1", CancellationToken ct = default)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
+        await EnsureOperationReadyAsync(RwsOperationType.IoWrite, ct).ConfigureAwait(false);
+        var resource = IsRws2Family
             ? $"rw/iosystem/signals/{Escape(network)}/{Escape(device)}/{Escape(signal)}/set-lstate"
             : $"rw/iosystem/signals/{Escape(network)}/{Escape(device)}/{Escape(signal)}?action=set";
         var form = new Dictionary<string, string> { ["lstate"] = simulated ? "simulated" : "not simulated" };
-        return _protocol.PostAsync(resource, form, ct);
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
-    /// <summary>解除所有信号的阻塞/仿真。</summary>
-    public Task UnblockAllSignalsAsync(CancellationToken ct = default)
+    /// <summary>解除所有信号的阻塞/仿真。需要 IoWrite 授权。</summary>
+    public async Task UnblockAllSignalsAsync(CancellationToken ct = default)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
+        await EnsureOperationReadyAsync(RwsOperationType.IoWrite, ct).ConfigureAwait(false);
+        var resource = IsRws2Family
             ? "rw/iosystem/signals/unblock-signal"
             : "rw/iosystem/signals?action=unblock-signal";
-        return _protocol.PostAsync(resource, null, ct);
+        await _protocol.PostAsync(resource, null, ct).ConfigureAwait(false);
     }
 
-    /// <summary>设置 IO 网络状态（RWS 2.0 专用）。</summary>
-    public Task SetIoNetworkStateAsync(string network, bool enabled, CancellationToken ct = default)
+    /// <summary>设置 IO 网络状态（RWS 2.0 专用）。需要 IoWrite 授权。</summary>
+    public async Task SetIoNetworkStateAsync(string network, bool enabled, CancellationToken ct = default)
     {
-        if (Version != RwsProtocolVersion.Rws2)
+        if (!IsRws2Family)
         {
             throw new NotSupportedException("IO 网络状态写入仅在 RWS 2.0 上受支持");
         }
 
+        await EnsureOperationReadyAsync(RwsOperationType.IoWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["lstate"] = enabled ? "enabled" : "disabled" };
-        return _protocol.PostAsync($"rw/iosystem/networks/{Escape(network)}/set-lstate", form, ct);
+        await _protocol.PostAsync($"rw/iosystem/networks/{Escape(network)}/set-lstate", form, ct)
+            .ConfigureAwait(false);
     }
 
     private static IoDeviceInfo ParseIoDevice(Internal.RwsItem item)

@@ -1,0 +1,13 @@
+{
+  "build": {
+    "content": [
+      { "files": [ "*.md", "toc.yml" ] }
+    ],
+    "dest": "_site",
+    "globalMetadata": {
+      "_appTitle": "Abb.Rws.Client 文档",
+      "_appFooter": "ABB RWS 1.0 / 2.0 / 2.1 .NET 客户端"
+    },
+    "template": [ "default" ]
+  }
+}

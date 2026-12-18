@@ -1,7 +1,16 @@
 using Abb.Rws.Client;
 
-var host = args.Length > 0 ? args[0] : "192.168.4.10";
-using var client = await RwsClient.ConnectAsync(new RwsClientOptions { Host = host });
+var allowWrite = args.Contains("--allow-write", StringComparer.OrdinalIgnoreCase) ||
+                 Environment.GetEnvironmentVariable("RWS_ALLOW_DANGEROUS_TESTS") == "1";
+var host = args.FirstOrDefault(arg => !arg.StartsWith("--", StringComparison.Ordinal)) ?? "192.168.4.10";
+var connectOptions = new RwsClientOptions { Host = host };
+if (allowWrite)
+{
+    // 危险写测试必须显式授权；只读探测默认不开启任何写权限。
+    connectOptions.AllowAllDangerousOperations = true;
+}
+
+using var client = await RwsClient.ConnectAsync(connectOptions);
 Console.WriteLine($"连接成功：{client.Version}  {client.BaseUri}");
 Console.WriteLine();
 
@@ -48,13 +57,21 @@ await Try("user grants", async () => (await client.GetUserGrantsAsync()).Count);
 await Try("files count", async () => (await client.ListFilesAsync()).Count);
 Console.WriteLine();
 
-await TestIpcAsync(client);
-await TestSubscriptionAsync(client);
-await TestWritesAsync(client);
+if (allowWrite)
+{
+    await TestIpcAsync(client);
+    await TestSubscriptionAsync(client);
+    await TestWritesAsync(client);
+}
+else
+{
+    Console.WriteLine("SKIP 危险写测试（使用 --allow-write 或 RWS_ALLOW_DANGEROUS_TESTS=1 显式启用）");
+}
 
 static async Task TestIpcAsync(RwsClient client)
 {
     const string queue = "dotnet_probe";
+    await client.RequestMastershipAsync(MastershipDomain.Edit);
     try
     {
         await client.CreateIpcQueueAsync(queue, 100, 100);
@@ -76,6 +93,10 @@ static async Task TestIpcAsync(RwsClient client)
     catch (Exception ex)
     {
         Console.WriteLine($"FAIL IPC send/read: {ex.GetType().Name}: {ex.Message}");
+    }
+    finally
+    {
+        await client.ReleaseMastershipAsync(MastershipDomain.Edit);
     }
 }
 

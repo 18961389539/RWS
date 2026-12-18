@@ -108,6 +108,30 @@ internal static class RwsXhtmlParser
             }
         }
 
+        // 兼容两种属性形态：
+        // 1) <li title="major"><span class="name">major</span><span class="value">7</span></li>
+        // 2) <li title="name"><span class="name">name</span><span class="value">IRC5</span></li>
+        // 3) <li class="sys-system" title="system"><span class="name">name</span><span class="value">IRC5</span></li>
+        var title = li.Attribute("title")?.Value;
+        var valueSpan = li.Descendants()
+            .FirstOrDefault(e => e.Name.LocalName == "span" && ClassOf(e) == "value")?.Value.Trim();
+        var nameSpan = li.Descendants()
+            .FirstOrDefault(e => e.Name.LocalName == "span" && ClassOf(e) == "name")?.Value.Trim();
+        if (valueSpan is not null)
+        {
+            var key = !string.IsNullOrEmpty(nameSpan) ? nameSpan : title;
+            if (!string.IsNullOrEmpty(key))
+            {
+                item.Values[key] = valueSpan;
+            }
+
+            if (!string.IsNullOrEmpty(title) &&
+                !title.Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                item.Values[title] = valueSpan;
+            }
+        }
+
         return item;
     }
 

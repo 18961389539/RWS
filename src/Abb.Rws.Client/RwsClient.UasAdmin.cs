@@ -92,19 +92,36 @@ public sealed partial class RwsClient
         return _protocol.GetBytesAsync("uas/configuration", "application/xhtml+xml;v=2.0", ct);
     }
 
-    /// <summary>上传 UAS 配置数据库。极高风险，可能覆盖全部用户与授权。</summary>
-    public Task UploadUasConfigurationAsync(byte[] configuration, CancellationToken ct = default)
+    /// <summary>
+    /// 上传 UAS 配置数据库（带自动备份、校验与回滚）。极高风险，需要 UserAdmin 授权，
+    /// 建议通过 <see cref="RwsAdminClient"/> 调用。
+    /// </summary>
+    public async Task UploadUasConfigurationAsync(byte[] configuration, CancellationToken ct = default)
     {
-        return _protocol.PutBytesAsync("uas/configuration", configuration, ct);
+        var result = await ImportUasConfigurationWithRollbackAsync(configuration, ct).ConfigureAwait(false);
+        if (!result.Success)
+        {
+            var exception = result.Error as RwsException ?? new RwsControllerException(
+                $"UAS 配置导入失败：{result.Message}");
+            exception.Data["RolledBack"] = result.RolledBack;
+            throw exception;
+        }
     }
 
     // ── 用户写入 ──────────────────────────────────────────────────────────
 
-    /// <summary>创建或更新 UAS 用户。需要 UAS 管理员权限。</summary>
-    public Task CreateOrUpdateUasUserAsync(string userName, string? password = null,
+    /// <summary>创建或更新 UAS 用户。需要 UAS 管理员权限；密码不会写入日志或审计。</summary>
+    public async Task CreateOrUpdateUasUserAsync(string userName, string? password = null,
         string? description = null, bool? enabled = null, bool? passwordChangeAllowed = null,
         CancellationToken ct = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userName);
+        await EnsureOperationReadyAsync(RwsOperationType.UserAdmin, ct).ConfigureAwait(false);
+        if (enabled == false)
+        {
+            await EnsureNotLastAdminAsync(userName, "禁用", ct).ConfigureAwait(false);
+        }
+
         var form = new Dictionary<string, string>();
         if (password is not null)
         {
@@ -126,63 +143,118 @@ public sealed partial class RwsClient
             form["password-change-allowed"] = passwordChangeAllowed.Value ? "true" : "false";
         }
 
-        return _protocol.PostAsync($"uas/users/{Escape(userName)}", form, ct);
+        await _protocol.PostAsync($"uas/users/{Escape(userName)}", form, ct).ConfigureAwait(false);
+        RecordAudit("Uas", "CreateOrUpdateUser", userName, true,
+            $"passwordChanged={password is not null} enabled={enabled}");
     }
 
-    /// <summary>删除 UAS 用户。</summary>
-    public Task DeleteUasUserAsync(string userName, CancellationToken ct = default)
+    /// <summary>删除 UAS 用户。禁止删除当前登录用户与最后一个管理员。</summary>
+    public async Task DeleteUasUserAsync(string userName, CancellationToken ct = default)
     {
-        return _protocol.DeleteAsync($"uas/users/{Escape(userName)}", ct);
+        ArgumentException.ThrowIfNullOrWhiteSpace(userName);
+        await EnsureOperationReadyAsync(RwsOperationType.UserAdmin, ct).ConfigureAwait(false);
+
+        try
+        {
+            var login = await GetLoginInfoAsync(ct).ConfigureAwait(false);
+            if (string.Equals(login.UserName, userName, StringComparison.OrdinalIgnoreCase))
+            {
+                var message = $"不能删除当前登录用户 {userName}";
+                RecordAudit("Uas", "DeleteUser", userName, false, message);
+                throw new RwsOperationRejectedException(message)
+                {
+                    Operation = RwsOperationType.UserAdmin,
+                    Category = RwsErrorCategory.OperationRejected,
+                    IsRetryable = false,
+                    ControllerAddress = BaseUri
+                };
+            }
+        }
+        catch (RwsException)
+        {
+            // 登录信息不可用时继续
+        }
+
+        await EnsureNotLastAdminAsync(userName, "删除", ct).ConfigureAwait(false);
+        await _protocol.DeleteAsync($"uas/users/{Escape(userName)}", ct).ConfigureAwait(false);
+        RecordAudit("Uas", "DeleteUser", userName, true);
     }
 
-    /// <summary>启用/禁用 UAS 用户。</summary>
-    public Task SetUasUserEnabledAsync(string userName, bool enabled, CancellationToken ct = default)
+    /// <summary>启用/禁用 UAS 用户。禁用最后一个管理员会被拒绝。</summary>
+    public async Task SetUasUserEnabledAsync(string userName, bool enabled, CancellationToken ct = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userName);
+        await EnsureOperationReadyAsync(RwsOperationType.UserAdmin, ct).ConfigureAwait(false);
+        if (!enabled)
+        {
+            await EnsureNotLastAdminAsync(userName, "禁用", ct).ConfigureAwait(false);
+        }
+
         var form = new Dictionary<string, string> { ["enabled"] = enabled ? "true" : "false" };
-        return _protocol.PostAsync($"uas/users/{Escape(userName)}", form, ct);
+        await _protocol.PostAsync($"uas/users/{Escape(userName)}", form, ct).ConfigureAwait(false);
+        RecordAudit("Uas", "SetUserEnabled", userName, true, $"enabled={enabled}");
     }
 
     /// <summary>修改 UAS 用户描述。</summary>
-    public Task SetUasUserDescriptionAsync(string userName, string description,
+    public async Task SetUasUserDescriptionAsync(string userName, string description,
         CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.UserAdmin, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["description"] = description };
-        return _protocol.PostAsync($"uas/users/{Escape(userName)}", form, ct);
+        await _protocol.PostAsync($"uas/users/{Escape(userName)}", form, ct).ConfigureAwait(false);
+        RecordAudit("Uas", "SetUserDescription", userName, true);
     }
 
-    /// <summary>管理员设置 UAS 用户密码。</summary>
-    public Task SetUasUserPasswordAsync(string userName, string password, CancellationToken ct = default)
+    /// <summary>管理员设置 UAS 用户密码。密码不会写入日志、异常或审计。</summary>
+    public async Task SetUasUserPasswordAsync(string userName, string password, CancellationToken ct = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userName);
+        if (string.IsNullOrEmpty(password))
+        {
+            throw new ArgumentException("密码不能为空", nameof(password));
+        }
+
+        await EnsureOperationReadyAsync(RwsOperationType.UserAdmin, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["password"] = password };
-        return _protocol.PostAsync($"uas/users/{Escape(userName)}", form, ct);
+        await _protocol.PostAsync($"uas/users/{Escape(userName)}", form, ct).ConfigureAwait(false);
+        RecordAudit("Uas", "SetUserPassword", userName, true, "password changed");
     }
 
-    /// <summary>模拟其他用户（RWS 2.0）。</summary>
-    public Task ImpersonateUserAsync(string uid, CancellationToken ct = default)
+    /// <summary>模拟其他用户（RWS 2.0）。需要 UserAdmin 授权。</summary>
+    public async Task ImpersonateUserAsync(string uid, CancellationToken ct = default)
     {
-        if (Version != RwsProtocolVersion.Rws2)
+        if (!IsRws2Family)
         {
             throw new NotSupportedException("Impersonate 仅在 RWS 2.0 上提供");
         }
 
+        await EnsureOperationReadyAsync(RwsOperationType.UserAdmin, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["uid"] = uid };
-        return _protocol.PostAsync("users/impersonate", form, ct);
+        await _protocol.PostAsync("users/impersonate", form, ct).ConfigureAwait(false);
+        RecordAudit("Uas", "Impersonate", uid, true);
     }
 
     // ── 角色写入 ──────────────────────────────────────────────────────────
 
     /// <summary>创建或修改角色描述。需要 UAS 管理员权限。</summary>
-    public Task CreateOrUpdateUasRoleAsync(string role, string description,
+    public async Task CreateOrUpdateUasRoleAsync(string role, string description,
         CancellationToken ct = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(role);
+        await EnsureOperationReadyAsync(RwsOperationType.UserAdmin, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["description"] = description };
-        return _protocol.PostAsync($"uas/roles/{Escape(role)}", form, ct);
+        await _protocol.PostAsync($"uas/roles/{Escape(role)}", form, ct).ConfigureAwait(false);
+        RecordAudit("Uas", "CreateOrUpdateRole", role, true);
     }
 
-    /// <summary>删除 UAS 角色。</summary>
-    public Task DeleteUasRoleAsync(string role, CancellationToken ct = default)
+    /// <summary>删除 UAS 角色。禁止删除最后一个管理员角色。</summary>
+    public async Task DeleteUasRoleAsync(string role, CancellationToken ct = default)
     {
-        return _protocol.DeleteAsync($"uas/roles/{Escape(role)}", ct);
+        ArgumentException.ThrowIfNullOrWhiteSpace(role);
+        await EnsureOperationReadyAsync(RwsOperationType.UserAdmin, ct).ConfigureAwait(false);
+        await EnsureNotLastAdminRoleAsync(role, ct).ConfigureAwait(false);
+        await _protocol.DeleteAsync($"uas/roles/{Escape(role)}", ct).ConfigureAwait(false);
+        RecordAudit("Uas", "DeleteRole", role, true);
     }
 
     /// <summary>修改角色描述。</summary>

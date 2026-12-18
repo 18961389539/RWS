@@ -15,7 +15,7 @@ public sealed partial class RwsClient
     /// <summary>列出域下的配置类型。</summary>
     public async Task<IReadOnlyList<string>> GetCfgTypesAsync(string domain, CancellationToken ct = default)
     {
-        var result = await _protocol.GetAsync($"rw/cfg/{domain}", ct).ConfigureAwait(false);
+        var result = await _protocol.GetAsync($"rw/cfg/{Escape(domain)}", ct).ConfigureAwait(false);
         return result.Items.Select(item => item.Title ?? item.Value("name") ?? string.Empty)
             .Where(name => name.Length > 0).ToList();
     }
@@ -23,7 +23,8 @@ public sealed partial class RwsClient
     /// <summary>读取配置类型的属性数和实例数。</summary>
     public async Task<CfgTypeInfo> GetCfgTypeAsync(string domain, string type, CancellationToken ct = default)
     {
-        var result = await _protocol.GetAsync($"rw/cfg/{domain}/{type}", ct).ConfigureAwait(false);
+        var result = await _protocol.GetAsync($"rw/cfg/{Escape(domain)}/{Escape(type)}", ct)
+            .ConfigureAwait(false);
         var item = result.First();
         return new CfgTypeInfo(
             type,
@@ -36,7 +37,7 @@ public sealed partial class RwsClient
         CancellationToken ct = default)
     {
         var result = await _protocol
-            .GetAsync($"rw/cfg/{domain}/{type}/instances", ct).ConfigureAwait(false);
+            .GetAsync($"rw/cfg/{Escape(domain)}/{Escape(type)}/instances", ct).ConfigureAwait(false);
         return result.Items.Select(item => item.Title ?? item.Value("name") ?? string.Empty)
             .Where(name => name.Length > 0).ToList();
     }
@@ -48,7 +49,7 @@ public sealed partial class RwsClient
         if (Version == RwsProtocolVersion.Rws1)
         {
             // RWS 1.0 没有单实例资源，读取列表后按 _title 过滤
-            var list = await _protocol.GetAsync($"rw/cfg/{domain}/{type}/instances", ct)
+            var list = await _protocol.GetAsync($"rw/cfg/{Escape(domain)}/{Escape(type)}/instances", ct)
                 .ConfigureAwait(false);
             var entry = list.Items.FirstOrDefault(i => i.Title == instance) ?? list.First();
             return entry.Values
@@ -57,7 +58,8 @@ public sealed partial class RwsClient
         }
 
         var result = await _protocol
-            .GetAsync($"rw/cfg/{domain}/{type}/instances/{instance}", ct).ConfigureAwait(false);
+            .GetAsync($"rw/cfg/{Escape(domain)}/{Escape(type)}/instances/{Escape(instance)}", ct)
+            .ConfigureAwait(false);
 
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (!string.IsNullOrEmpty(result.RawBody))
@@ -99,76 +101,98 @@ public sealed partial class RwsClient
         return values;
     }
 
-    /// <summary>更新配置实例属性。需要 Edit 控制权。</summary>
-    public Task SetCfgInstanceAsync(string domain, string type, string instance,
+    /// <summary>更新配置实例属性。需要 Edit 控制权与 ConfigWrite 授权；RWS 2.0 使用 CfgFormEncoder 编码特殊字符。</summary>
+    public async Task SetCfgInstanceAsync(string domain, string type, string instance,
         IReadOnlyDictionary<string, string> attributes, CancellationToken ct = default)
     {
-        var resource = $"rw/cfg/{domain}/{type}/instances/{instance}";
-        if (Version == RwsProtocolVersion.Rws2)
+        await EnsureOperationReadyAsync(RwsOperationType.ConfigWrite, ct).ConfigureAwait(false);
+        var resource = $"rw/cfg/{Escape(domain)}/{Escape(type)}/instances/{Escape(instance)}";
+        if (IsRws2Family)
         {
-            var body = string.Join('&', attributes.Select(pair => $"{pair.Key}=[{pair.Value},1]"));
-            return _protocol.PostRawAsync(resource, body, ct);
+            var body = CfgFormEncoder.BuildRws2Body(attributes);
+            await _protocol.PostRawAsync(resource, body, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await _protocol.PostAsync($"{resource}?action=set", attributes, ct).ConfigureAwait(false);
         }
 
-        return _protocol.PostAsync($"{resource}?action=set", attributes, ct);
+        RecordAudit("Cfg", "SetInstance", $"{domain}/{type}/{instance}", true);
     }
 
-    /// <summary>创建配置实例（使用默认属性）。需要 Edit 控制权。</summary>
-    public Task CreateCfgInstanceAsync(string domain, string type, string instance,
+    /// <summary>创建配置实例（使用默认属性）。需要 Edit 控制权与 ConfigWrite 授权。</summary>
+    public async Task CreateCfgInstanceAsync(string domain, string type, string instance,
         CancellationToken ct = default)
     {
-        if (Version == RwsProtocolVersion.Rws2)
+        await EnsureOperationReadyAsync(RwsOperationType.ConfigWrite, ct).ConfigureAwait(false);
+        if (IsRws2Family)
         {
-            return _protocol.PostRawAsync($"rw/cfg/{domain}/{type}/instances/create-default",
-                $"name={instance}", ct);
+            var body = $"name={CfgFormEncoder.Encode(instance)}";
+            await _protocol.PostRawAsync(
+                $"rw/cfg/{Escape(domain)}/{Escape(type)}/instances/create-default", body, ct)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            var form = new Dictionary<string, string> { ["name"] = instance };
+            await _protocol.PostAsync(
+                $"rw/cfg/{Escape(domain)}/{Escape(type)}/instances?action=create-default", form, ct)
+                .ConfigureAwait(false);
         }
 
-        var form = new Dictionary<string, string> { ["name"] = instance };
-        return _protocol.PostAsync($"rw/cfg/{domain}/{type}/instances?action=create-default", form, ct);
+        RecordAudit("Cfg", "CreateInstance", $"{domain}/{type}/{instance}", true);
     }
 
-    /// <summary>删除配置实例。需要 Edit 控制权。</summary>
-    public Task DeleteCfgInstanceAsync(string domain, string type, string instance,
+    /// <summary>删除配置实例。需要 Edit 控制权与 ConfigWrite 授权。</summary>
+    public async Task DeleteCfgInstanceAsync(string domain, string type, string instance,
         CancellationToken ct = default)
     {
-        return _protocol.DeleteAsync($"rw/cfg/{domain}/{type}/instances/{instance}", ct);
+        await EnsureOperationReadyAsync(RwsOperationType.ConfigWrite, ct).ConfigureAwait(false);
+        await _protocol.DeleteAsync($"rw/cfg/{Escape(domain)}/{Escape(type)}/instances/{Escape(instance)}", ct)
+            .ConfigureAwait(false);
+        RecordAudit("Cfg", "DeleteInstance", $"{domain}/{type}/{instance}", true);
     }
 
-    /// <summary>保存整个 CFG 域到文件。</summary>
-    public Task SaveCfgDomainAsync(string domain, string filePath, CancellationToken ct = default)
+    /// <summary>保存整个 CFG 域到文件。需要 ConfigWrite 授权。</summary>
+    public async Task SaveCfgDomainAsync(string domain, string filePath, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.ConfigWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["filepath"] = filePath };
-        var resource = Version == RwsProtocolVersion.Rws2
-            ? $"rw/cfg/{domain}/saveas"
-            : $"rw/cfg/{domain}?action=saveas";
-        return _protocol.PostAsync(resource, form, ct);
+        var resource = IsRws2Family
+            ? $"rw/cfg/{Escape(domain)}/saveas"
+            : $"rw/cfg/{Escape(domain)}?action=saveas";
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
-    /// <summary>加载 CFG 文件。</summary>
-    public Task LoadCfgFileAsync(string filePath, string action = "replace", CancellationToken ct = default)
+    /// <summary>加载 CFG 文件。需要 ConfigWrite 授权。</summary>
+    public async Task LoadCfgFileAsync(string filePath, string action = "replace",
+        CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.ConfigWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string>
         {
             ["filepath"] = filePath,
             ["action-type"] = action
         };
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? "rw/cfg/load"
             : "rw/cfg?action=load";
-        return _protocol.PostAsync(resource, form, ct);
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
+        RecordAudit("Cfg", "LoadFile", filePath, true, $"action={action}");
     }
 
     /// <summary>校验 CFG 文件（不写入）。</summary>
-    public Task ValidateCfgFileAsync(string filePath, string action = "add", CancellationToken ct = default)
+    public async Task ValidateCfgFileAsync(string filePath, string action = "add",
+        CancellationToken ct = default)
     {
         var form = new Dictionary<string, string>
         {
             ["filepath"] = filePath,
             ["action-type"] = action
         };
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? "rw/cfg/validate"
             : "rw/cfg?action=validate";
-        return _protocol.PostAsync(resource, form, ct);
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 }

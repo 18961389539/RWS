@@ -8,7 +8,7 @@ public sealed partial class RwsClient
     public async Task<IReadOnlyList<RapidBreakpoint>> GetBreakpointsAsync(string task = "T_ROB1",
         CancellationToken ct = default)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? $"rw/rapid/tasks/{task}/program/breakpoints"
             : $"rw/rapid/tasks/{task}/program/breakpoint";
         var result = await _protocol.GetAsync(resource, ct).ConfigureAwait(false);
@@ -19,30 +19,32 @@ public sealed partial class RwsClient
     }
 
     /// <summary>设置断点。需要 Edit 控制权。</summary>
-    public Task SetBreakpointAsync(string module, int row, int column, string task = "T_ROB1",
+    public async Task SetBreakpointAsync(string module, int row, int column, string task = "T_ROB1",
         CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string>
         {
             ["module"] = module,
             ["row"] = row.ToString(),
             ["column"] = column.ToString()
         };
-        var resource = Version == RwsProtocolVersion.Rws2
-            ? $"rw/rapid/tasks/{task}/program/breakpoints"
-            : $"rw/rapid/tasks/{task}/program/breakpoint?action=set";
-        return _protocol.PostAsync(resource, form, ct);
+        var resource = IsRws2Family
+            ? $"rw/rapid/tasks/{Escape(task)}/program/breakpoints"
+            : $"rw/rapid/tasks/{Escape(task)}/program/breakpoint?action=set";
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
     /// <summary>删除断点；all=true 时清空任务的全部断点（RWS 2.0）。</summary>
-    public Task RemoveBreakpointAsync(string? module = null, int? row = null, int? column = null,
+    public async Task RemoveBreakpointAsync(string? module = null, int? row = null, int? column = null,
         bool all = false, string task = "T_ROB1", CancellationToken ct = default)
     {
-        if (Version != RwsProtocolVersion.Rws2)
+        if (!IsRws2Family)
         {
             throw new NotSupportedException("断点删除仅在 RWS 2.0 上提供");
         }
 
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string>();
         if (all)
         {
@@ -55,7 +57,8 @@ public sealed partial class RwsClient
             form["column"] = (column ?? throw new ArgumentNullException(nameof(column))).ToString();
         }
 
-        return _protocol.PostAsync($"rw/rapid/tasks/{task}/program/breakpoints/remove", form, ct);
+        await _protocol.PostAsync($"rw/rapid/tasks/{Escape(task)}/program/breakpoints/remove", form, ct)
+            .ConfigureAwait(false);
     }
 
     // ── 调用栈 / 指针 / 计数 ──────────────────────────────────────────────
@@ -64,7 +67,7 @@ public sealed partial class RwsClient
     public async Task<ActivationRecord?> GetActivationRecordAsync(string task = "T_ROB1", int stackFrame = 1,
         CancellationToken ct = default)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? $"rw/rapid/tasks/{task}/activation-record"
             : $"rw/rapid/tasks/{task}?resource=activation-record&stackframe={stackFrame}";
         var result = await _protocol.GetAsync(resource, ct).ConfigureAwait(false);
@@ -123,7 +126,7 @@ public sealed partial class RwsClient
     public async Task<TaskStructuralChangeCount> GetStructuralChangeCountAsync(string task = "T_ROB1",
         CancellationToken ct = default)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? $"rw/rapid/tasks/{task}/structural-changecount"
             : $"rw/rapid/tasks/{task}?resource=task-struc-change-count";
         var item = (await _protocol.GetAsync(resource, ct).ConfigureAwait(false)).First();
@@ -181,7 +184,7 @@ public sealed partial class RwsClient
     public async Task<string> GetModuleTextRangeAsync(string module, int startRow, int startCol, int endRow,
         int endCol, string task = "T_ROB1", CancellationToken ct = default)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? $"rw/rapid/tasks/{task}/modules/{module}/text/range" +
               $"?startrow={startRow}&startcol={startCol}&endrow={endRow}&endcol={endCol}"
             : $"rw/rapid/modules/{module}?task={task}" +
@@ -211,49 +214,55 @@ public sealed partial class RwsClient
     // ── UI 指令 / Hold-to-run / 程序指针 ───────────────────────────────────
 
     /// <summary>回答活动 UI 指令的参数。</summary>
-    public Task SetUiInstructionParamAsync(string stackUrl, string uiParam, string value,
+    public async Task SetUiInstructionParamAsync(string stackUrl, string uiParam, string value,
         CancellationToken ct = default)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
+        var resource = IsRws2Family
             ? $"rw/rapid/uiinstr/active/param/{Escape(stackUrl)}/{Escape(uiParam)}"
             : $"rw/rapid/uiinstr/active/param/{Escape(stackUrl)}/{Escape(uiParam)}?action=set";
         var form = new Dictionary<string, string> { ["value"] = value };
-        return _protocol.PostAsync(resource, form, ct);
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
-    /// <summary>设置 Hold-to-run 状态。</summary>
-    public Task HoldToRunAsync(bool enabled, CancellationToken ct = default)
+    /// <summary>设置 Hold-to-run 状态。需要 RapidWrite 授权。</summary>
+    public async Task HoldToRunAsync(bool enabled, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["state"] = enabled ? "true" : "false" };
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? "rw/rapid/execution/holdtorun"
             : "rw/rapid/execution?action=holdtorun-state";
-        return _protocol.PostAsync(resource, form, ct);
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
     /// <summary>设置程序指针到例程。需要 Edit 控制权。</summary>
-    public Task SetProgramPointerAsync(string module, string routine, bool userLevel = false,
+    public async Task SetProgramPointerAsync(string module, string routine, bool userLevel = false,
         string task = "T_ROB1", CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string>
         {
             ["module"] = module,
             ["routine"] = routine
         };
-        if (Version == RwsProtocolVersion.Rws2)
+        if (IsRws2Family)
         {
             form["userlevel"] = userLevel ? "true" : "false";
-            return _protocol.PostAsync($"rw/rapid/tasks/{task}/pcp/routine", form, ct);
+            await _protocol.PostAsync($"rw/rapid/tasks/{Escape(task)}/pcp/routine", form, ct).ConfigureAwait(false);
+            return;
         }
 
-        return _protocol.PostAsync($"rw/rapid/tasks/{task}/pcp?action=set-pp-routine", form, ct);
+        await _protocol.PostAsync($"rw/rapid/tasks/{Escape(task)}/pcp?action=set-pp-routine", form, ct)
+            .ConfigureAwait(false);
     }
 
     /// <summary>设置程序指针到模块光标位置。</summary>
-    public Task SetProgramPointerToCursorAsync(string module, int line, int column, string? routine = null,
+    public async Task SetProgramPointerToCursorAsync(string module, int line, int column, string? routine = null,
         string task = "T_ROB1", CancellationToken ct = default)
     {
-        if (Version == RwsProtocolVersion.Rws2)
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
+        if (IsRws2Family)
         {
             var form = new Dictionary<string, string>
             {
@@ -261,7 +270,8 @@ public sealed partial class RwsClient
                 ["line"] = line.ToString(),
                 ["column"] = column.ToString()
             };
-            return _protocol.PostAsync($"rw/rapid/tasks/{task}/pcp/cursor", form, ct);
+            await _protocol.PostAsync($"rw/rapid/tasks/{Escape(task)}/pcp/cursor", form, ct).ConfigureAwait(false);
+            return;
         }
 
         if (string.IsNullOrEmpty(routine))
@@ -276,57 +286,63 @@ public sealed partial class RwsClient
             ["column"] = column.ToString(),
             ["routine"] = routine
         };
-        return _protocol.PostAsync($"rw/rapid/tasks/{task}/pcp?action=set-pp-cursor", rws1Form, ct);
+        await _protocol.PostAsync($"rw/rapid/tasks/{Escape(task)}/pcp?action=set-pp-cursor", rws1Form, ct)
+            .ConfigureAwait(false);
     }
 
     /// <summary>程序指针上一条指令（手动模式）。</summary>
-    public Task PpPreviousInstructionAsync(string task = "T_ROB1", CancellationToken ct = default)
+    public async Task PpPreviousInstructionAsync(string task = "T_ROB1", CancellationToken ct = default)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
-            ? $"rw/rapid/tasks/{task}/pcp/prev-inst"
-            : $"rw/rapid/tasks/{task}/pcp?action=set-pp-prev-inst";
-        return _protocol.PostAsync(resource, null, ct);
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
+        var resource = IsRws2Family
+            ? $"rw/rapid/tasks/{Escape(task)}/pcp/prev-inst"
+            : $"rw/rapid/tasks/{Escape(task)}/pcp?action=set-pp-prev-inst";
+        await _protocol.PostAsync(resource, null, ct).ConfigureAwait(false);
     }
 
     /// <summary>程序指针下一条指令（手动模式）。</summary>
-    public Task PpNextInstructionAsync(string task = "T_ROB1", CancellationToken ct = default)
+    public async Task PpNextInstructionAsync(string task = "T_ROB1", CancellationToken ct = default)
     {
-        var resource = Version == RwsProtocolVersion.Rws2
-            ? $"rw/rapid/tasks/{task}/pcp/next-inst"
-            : $"rw/rapid/tasks/{task}/pcp?action=set-pp-next-inst";
-        return _protocol.PostAsync(resource, null, ct);
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
+        var resource = IsRws2Family
+            ? $"rw/rapid/tasks/{Escape(task)}/pcp/next-inst"
+            : $"rw/rapid/tasks/{Escape(task)}/pcp?action=set-pp-next-inst";
+        await _protocol.PostAsync(resource, null, ct).ConfigureAwait(false);
     }
 
     // ── 程序入口 / 程序名 / 模块文本范围 / ModPos ──────────────────────────
 
     /// <summary>设置程序入口例程。</summary>
-    public Task SetProgramEntryPointAsync(string routine, string task = "T_ROB1",
+    public async Task SetProgramEntryPointAsync(string routine, string task = "T_ROB1",
         CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["routine"] = routine };
-        var resource = Version == RwsProtocolVersion.Rws2
-            ? $"rw/rapid/tasks/{task}/program/entrypoint"
-            : $"rw/rapid/tasks/{task}/program?action=set-entrypoint";
-        return _protocol.PostAsync(resource, form, ct);
+        var resource = IsRws2Family
+            ? $"rw/rapid/tasks/{Escape(task)}/program/entrypoint"
+            : $"rw/rapid/tasks/{Escape(task)}/program?action=set-entrypoint";
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
     /// <summary>设置程序名称（RWS 2.0）。</summary>
-    public Task SetProgramNameAsync(string name, string task = "T_ROB1", CancellationToken ct = default)
+    public async Task SetProgramNameAsync(string name, string task = "T_ROB1", CancellationToken ct = default)
     {
-        if (Version != RwsProtocolVersion.Rws2)
+        if (!IsRws2Family)
         {
             throw new NotSupportedException("设置程序名称仅在 RWS 2.0 上提供");
         }
 
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["name"] = name };
-        return _protocol.PostAsync($"rw/rapid/tasks/{task}/program/name", form, ct);
+        await _protocol.PostAsync($"rw/rapid/tasks/{Escape(task)}/program/name", form, ct).ConfigureAwait(false);
     }
 
     /// <summary>替换模块文本的指定范围。replaceMode/queryMode 需要按控制器表单填写。</summary>
-    public Task SetModuleTextRangeAsync(string module, int startRow, int startCol, int endRow, int endCol,
+    public async Task SetModuleTextRangeAsync(string module, int startRow, int startCol, int endRow, int endCol,
         string text, string replaceMode = "replace", string queryMode = "1", string task = "T_ROB1",
         CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string>
         {
             ["task"] = task,
@@ -346,22 +362,23 @@ public sealed partial class RwsClient
             form["query-mode"] = queryMode;
         }
 
-        var resource = Version == RwsProtocolVersion.Rws2
-            ? $"rw/rapid/tasks/{task}/modules/{module}/text/range"
-            : $"rw/rapid/modules/{module}?task={task}&action=set-text-range";
-        return _protocol.PostAsync(resource, form, ct);
+        var resource = IsRws2Family
+            ? $"rw/rapid/tasks/{Escape(task)}/modules/{Escape(module)}/text/range"
+            : $"rw/rapid/modules/{Escape(module)}?task={Escape(task)}&action=set-text-range";
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
     /// <summary>修改模块中的位置（ModPos，RWS 2.0）。</summary>
-    public Task ModifyPositionAsync(string module, int startRow, int startCol, string newPositionText,
+    public async Task ModifyPositionAsync(string module, int startRow, int startCol, string newPositionText,
         int? endRow = null, int? endCol = null, bool checkLimit = true, bool checkDeactAxes = true,
         bool allowDeact = false, string task = "T_ROB1", CancellationToken ct = default)
     {
-        if (Version != RwsProtocolVersion.Rws2)
+        if (!IsRws2Family)
         {
             throw new NotSupportedException("ModPos 仅在 RWS 2.0 上提供");
         }
 
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string>
         {
             ["startrow"] = startRow.ToString(),
@@ -373,7 +390,8 @@ public sealed partial class RwsClient
             ["allowdeact"] = allowDeact ? "true" : "false",
             ["text"] = newPositionText
         };
-        return _protocol.PostAsync($"rw/rapid/tasks/{task}/modules/{module}/modify-position", form, ct);
+        await _protocol.PostAsync($"rw/rapid/tasks/{Escape(task)}/modules/{Escape(module)}/modify-position", form, ct)
+            .ConfigureAwait(false);
     }
 
     // ── 批量任务启停 ──────────────────────────────────────────────────────

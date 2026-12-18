@@ -14,7 +14,8 @@ public sealed partial class RwsClient
     /// <summary>读取文件元数据（长度等）。基于父目录列表，避免 fileservice HEAD 406。</summary>
     public async Task<RwsFileMetadata> GetFileMetadataAsync(string path, CancellationToken ct = default)
     {
-        var trimmed = path.TrimEnd('/');
+        var normalized = RwsFilePolicy.Validate(path, _options, FileAccessKind.Read);
+        var trimmed = normalized.TrimEnd('/');
         var slash = trimmed.LastIndexOf('/');
         if (slash <= 0 || slash == trimmed.Length - 1)
         {
@@ -33,68 +34,111 @@ public sealed partial class RwsClient
         return new RwsFileMetadata(file.Size, null, null, null);
     }
 
-    /// <summary>在指定目录下创建子目录。</summary>
-    public Task CreateDirectoryAsync(string parentPath, string name, CancellationToken ct = default)
+    /// <summary>在指定目录下创建子目录。需要 FileWrite 授权。</summary>
+    public async Task CreateDirectoryAsync(string parentPath, string name, CancellationToken ct = default)
     {
-        var parent = "fileservice/" + EscapePath(parentPath);
-        if (Version == RwsProtocolVersion.Rws2)
+        ValidateChildName(name);
+        var normalizedParent = RwsFilePolicy.Validate(parentPath, _options, FileAccessKind.CreateDirectory);
+        var target = RwsFilePolicy.Validate($"{normalizedParent.TrimEnd('/')}/{name}", _options,
+            FileAccessKind.CreateDirectory);
+        await EnsureOperationReadyAsync(RwsOperationType.FileWrite, ct).ConfigureAwait(false);
+        var parent = "fileservice/" + EscapePath(normalizedParent);
+        if (IsRws2Family)
         {
             var form = new Dictionary<string, string> { ["fs-newname"] = name };
-            return _protocol.PostAsync(parent + "/create", form, ct);
+            await _protocol.PostAsync(parent + "/create", form, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var rws1Form = new Dictionary<string, string>
+            {
+                ["fs-action"] = "create",
+                ["fs-newname"] = name
+            };
+            await _protocol.PostAsync(parent, rws1Form, ct).ConfigureAwait(false);
         }
 
-        var rws1Form = new Dictionary<string, string>
-        {
-            ["fs-action"] = "create",
-            ["fs-newname"] = name
-        };
-        return _protocol.PostAsync(parent, rws1Form, ct);
+        RecordAudit("File", "CreateDirectory", target, true);
     }
 
-    /// <summary>在同一目录内复制文件。</summary>
+    /// <summary>在同一目录内复制文件。需要 FileWrite 授权。</summary>
     public Task CopyFileAsync(string sourcePath, string newName, bool overwrite = false,
+        CancellationToken ct = default) => CopyFileAsync(sourcePath, newName, overwrite, confirmed: false, ct);
+
+    /// <summary>在同一目录内复制文件（显式确认重载）。</summary>
+    public async Task CopyFileAsync(string sourcePath, string newName, bool overwrite, bool confirmed,
         CancellationToken ct = default)
     {
-        var source = "fileservice/" + EscapePath(sourcePath);
-        if (Version == RwsProtocolVersion.Rws2)
+        ValidateChildName(newName);
+        var normalized = RwsFilePolicy.Validate(sourcePath, _options, FileAccessKind.Copy);
+        var slash = normalized.LastIndexOf('/');
+        var target = slash > 0 ? $"{normalized[..slash]}/{newName}" : newName;
+        RwsFilePolicy.Validate(target, _options, FileAccessKind.Copy);
+        if (overwrite)
+        {
+            RwsFilePolicy.EnsureWriteConfirmation(confirmed, "覆盖复制", target, _options);
+        }
+
+        await EnsureOperationReadyAsync(RwsOperationType.FileWrite, ct).ConfigureAwait(false);
+        var source = "fileservice/" + EscapePath(normalized);
+        if (IsRws2Family)
         {
             var form = new Dictionary<string, string>
             {
                 ["fs-newname"] = newName,
                 ["fs-overwrite"] = overwrite ? "true" : "false"
             };
-            return _protocol.PostAsync(source + "/copy", form, ct);
+            await _protocol.PostAsync(source + "/copy", form, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var rws1Form = new Dictionary<string, string>
+            {
+                ["fs-action"] = "copy",
+                ["fs-newname"] = newName
+            };
+            await _protocol.PostAsync(source, rws1Form, ct).ConfigureAwait(false);
         }
 
-        var rws1Form = new Dictionary<string, string>
-        {
-            ["fs-action"] = "copy",
-            ["fs-newname"] = newName
-        };
-        return _protocol.PostAsync(source, rws1Form, ct);
+        RecordAudit("File", "Copy", normalized, true, $"-> {newName}");
     }
 
-    /// <summary>在同一目录内重命名文件。</summary>
-    public Task RenameFileAsync(string path, string newName, CancellationToken ct = default)
+    /// <summary>在同一目录内重命名文件。需要 FileWrite 授权。</summary>
+    public Task RenameFileAsync(string path, string newName, CancellationToken ct = default) =>
+        RenameFileAsync(path, newName, confirmed: false, ct);
+
+    /// <summary>在同一目录内重命名文件（显式确认重载）。</summary>
+    public async Task RenameFileAsync(string path, string newName, bool confirmed,
+        CancellationToken ct = default)
     {
-        var source = "fileservice/" + EscapePath(path);
-        if (Version == RwsProtocolVersion.Rws2)
+        ValidateChildName(newName);
+        var normalized = RwsFilePolicy.Validate(path, _options, FileAccessKind.Rename);
+        RwsFilePolicy.EnsureWriteConfirmation(confirmed, "重命名", normalized, _options);
+        await EnsureOperationReadyAsync(RwsOperationType.FileWrite, ct).ConfigureAwait(false);
+        await RenameFileCoreAsync(normalized, newName, ct).ConfigureAwait(false);
+        RecordAudit("File", "Rename", normalized, true, $"-> {newName}");
+    }
+
+    /// <summary>删除目录。需要 FileWrite 授权。</summary>
+    public Task DeleteDirectoryAsync(string path, CancellationToken ct = default) =>
+        DeleteDirectoryAsync(path, confirmed: false, ct);
+
+    /// <summary>删除目录（显式确认重载）。</summary>
+    public async Task DeleteDirectoryAsync(string path, bool confirmed, CancellationToken ct = default)
+    {
+        var normalized = RwsFilePolicy.Validate(path, _options, FileAccessKind.Delete);
+        RwsFilePolicy.EnsureWriteConfirmation(confirmed, "删除目录", normalized, _options);
+        await EnsureOperationReadyAsync(RwsOperationType.FileWrite, ct).ConfigureAwait(false);
+        await _protocol.DeleteAsync("fileservice/" + EscapePath(normalized), ct).ConfigureAwait(false);
+        RecordAudit("File", "DeleteDirectory", normalized, true);
+    }
+
+    private static void ValidateChildName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Contains('/') || name.Contains('\\') ||
+            name is "." or "..")
         {
-            var form = new Dictionary<string, string> { ["fs-newname"] = newName };
-            return _protocol.PostAsync(source + "/rename", form, ct);
+            throw RwsFilePolicy.Reject($"非法文件名：{name}");
         }
-
-        var rws1Form = new Dictionary<string, string>
-        {
-            ["fs-action"] = "rename",
-            ["fs-newname"] = newName
-        };
-        return _protocol.PostAsync(source, rws1Form, ct);
-    }
-
-    /// <summary>删除目录。DELETE 同时适用于文件与目录。</summary>
-    public Task DeleteDirectoryAsync(string path, CancellationToken ct = default)
-    {
-        return _protocol.DeleteAsync("fileservice/" + EscapePath(path), ct);
     }
 }

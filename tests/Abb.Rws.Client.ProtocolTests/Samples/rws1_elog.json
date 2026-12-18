@@ -1,0 +1,18 @@
+{
+  "_links": {
+    "self": { "href": "http://127.0.0.1/rw/elog/0?json=1&limit=1&start=1" }
+  },
+  "_embedded": {
+    "_state": [
+      {
+        "_type": "elog-message-li",
+        "_title": "elog/0/5",
+        "tstamp": "2026-01-05T08:00:00Z",
+        "title": "Motor on",
+        "desc": "Motors on",
+        "code": "30003",
+        "msgtype": "3"
+      }
+    ]
+  }
+}

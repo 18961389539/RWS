@@ -18,18 +18,19 @@ public sealed partial class RwsClient
     }
 
     /// <summary>读取控制器安装的产品及版本。</summary>
-    public async Task<IReadOnlyList<RwsProductVersion>> GetSystemProductsAsync(
-        CancellationToken ct = default)
-    {
-        var result = await _protocol.GetAsync("rw/system/products", ct).ConfigureAwait(false);
-        return result.Items
-            .Where(item => item.Type == "sys-product-li")
-            .Select(item => new RwsProductVersion(
-                item.Title ?? string.Empty,
-                item.Value("version") ?? string.Empty,
-                item.Value("version-name") ?? string.Empty))
-            .ToList();
-    }
+    public Task<IReadOnlyList<RwsProductVersion>> GetSystemProductsAsync(
+        CancellationToken ct = default) =>
+        GetCachedSystemInfoAsync<IReadOnlyList<RwsProductVersion>>("products", async () =>
+        {
+            var result = await _protocol.GetAsync("rw/system/products", ct).ConfigureAwait(false);
+            return result.Items
+                .Where(item => item.Type == "sys-product-li")
+                .Select(item => new RwsProductVersion(
+                    item.Title ?? string.Empty,
+                    item.Value("version") ?? string.Empty,
+                    item.Value("version-name") ?? string.Empty))
+                .ToList();
+        }, ct);
 
     /// <summary>读取 RWS 返回码说明；code 为空时返回全部返回码。</summary>
     public async Task<IReadOnlyList<RwsReturnCode>> GetReturnCodesAsync(long? code = null,

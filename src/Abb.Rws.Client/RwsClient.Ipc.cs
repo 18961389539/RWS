@@ -24,31 +24,35 @@ public sealed partial class RwsClient
             .ToList();
     }
 
-    /// <summary>删除 DIPC 队列。</summary>
-    public Task DeleteIpcQueueAsync(string queueName, CancellationToken ct = default)
+    /// <summary>删除 DIPC 队列。需要 RapidWrite 授权。</summary>
+    public async Task DeleteIpcQueueAsync(string queueName, CancellationToken ct = default)
     {
-        if (Version == RwsProtocolVersion.Rws2)
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
+        if (IsRws2Family)
         {
-            return _protocol.DeleteAsync($"rw/dipc/{Escape(queueName)}", ct);
+            await _protocol.DeleteAsync($"rw/dipc/{Escape(queueName)}", ct).ConfigureAwait(false);
+            return;
         }
 
-        return _protocol.PostAsync($"rw/dipc/{Escape(queueName)}?action=dipc-delete", null, ct);
+        await _protocol.PostAsync($"rw/dipc/{Escape(queueName)}?action=dipc-delete", null, ct)
+            .ConfigureAwait(false);
     }
 
-    /// <summary>创建 DIPC 队列。</summary>
-    public Task CreateIpcQueueAsync(string queueName, int queueSize = 100, int maxMessageSize = 100,
+    /// <summary>创建 DIPC 队列。需要 RapidWrite 授权。</summary>
+    public async Task CreateIpcQueueAsync(string queueName, int queueSize = 100, int maxMessageSize = 100,
         CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string>
         {
             ["dipc-queue-name"] = queueName,
             ["dipc-queue-size"] = queueSize.ToString(CultureInfo.InvariantCulture),
             ["dipc-max-msg-size"] = maxMessageSize.ToString(CultureInfo.InvariantCulture)
         };
-        var resource = Version == RwsProtocolVersion.Rws2
+        var resource = IsRws2Family
             ? "rw/dipc"
             : "rw/dipc?action=dipc-create";
-        return _protocol.PostAsync(resource, form, ct);
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 
     /// <summary>读取并消费队列中的 IPC 消息。</summary>
@@ -56,9 +60,9 @@ public sealed partial class RwsClient
         CancellationToken ct = default)
     {
         var query = timeoutMs > 0 ? $"?timeout={timeoutMs}" : string.Empty;
-        var resource = Version == RwsProtocolVersion.Rws2
-            ? $"rw/dipc/{queueName}{query}"
-            : $"rw/dipc/{queueName}?action=dipc-read{(timeoutMs > 0 ? $"&timeout={timeoutMs}" : string.Empty)}";
+        var resource = IsRws2Family
+            ? $"rw/dipc/{Escape(queueName)}{query}"
+            : $"rw/dipc/{Escape(queueName)}?action=dipc-read{(timeoutMs > 0 ? $"&timeout={timeoutMs}" : string.Empty)}";
         var result = await _protocol.GetAsync(resource, ct).ConfigureAwait(false);
         return result.Items.Select(item => new IpcMessage(
             item.Value("queue-name") ?? queueName,
@@ -68,10 +72,11 @@ public sealed partial class RwsClient
             item.Value("dipc-msgtype") ?? string.Empty)).ToList();
     }
 
-    /// <summary>向目标队列发送 IPC 消息。</summary>
-    public Task SendIpcMessageAsync(string targetQueue, string data, string sourceQueue, int command = 111,
+    /// <summary>向目标队列发送 IPC 消息。需要 RapidWrite 授权。</summary>
+    public async Task SendIpcMessageAsync(string targetQueue, string data, string sourceQueue, int command = 111,
         int userDef = 0, int messageType = 1, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.RapidWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string>
         {
             ["dipc-src-queue-name"] = sourceQueue,
@@ -80,9 +85,9 @@ public sealed partial class RwsClient
             ["dipc-msgtype"] = messageType.ToString(CultureInfo.InvariantCulture),
             ["dipc-data"] = data
         };
-        var resource = Version == RwsProtocolVersion.Rws2
-            ? $"rw/dipc/{targetQueue}"
-            : $"rw/dipc/{targetQueue}?action=dipc-send";
-        return _protocol.PostAsync(resource, form, ct);
+        var resource = IsRws2Family
+            ? $"rw/dipc/{Escape(targetQueue)}"
+            : $"rw/dipc/{Escape(targetQueue)}?action=dipc-send";
+        await _protocol.PostAsync(resource, form, ct).ConfigureAwait(false);
     }
 }

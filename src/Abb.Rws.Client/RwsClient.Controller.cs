@@ -16,10 +16,11 @@ public sealed partial class RwsClient
     }
 
     /// <summary>修改控制器名称。</summary>
-    public Task SetControllerNameAsync(string name, CancellationToken ct = default)
+    public async Task SetControllerNameAsync(string name, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.ConfigWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["ctrl-name"] = name };
-        return _protocol.PutFormAsync("ctrl/identity", form, ct);
+        await _protocol.PutFormAsync("ctrl/identity", form, ct).ConfigureAwait(false);
     }
 
     // ── 控制器系统与软件更新 ──────────────────────────────────────────────
@@ -37,18 +38,20 @@ public sealed partial class RwsClient
         return new ControllerSystemInfo(systemId, resources);
     }
 
-    /// <summary>安装控制器系统软件更新。高风险，path 为文件服务路径。</summary>
-    public Task UpdateControllerSystemAsync(string path, CancellationToken ct = default)
+    /// <summary>安装控制器系统软件更新。高风险，path 为文件服务路径；建议通过 RwsAdminClient 调用。</summary>
+    public async Task UpdateControllerSystemAsync(string path, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.SystemUpdate, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["path"] = path };
-        return _protocol.PostAsync("ctrl/system/update", form, ct);
+        await _protocol.PostAsync("ctrl/system/update", form, ct).ConfigureAwait(false);
     }
 
     /// <summary>操作软件更新收件箱，operation 可为 open / close / clear。</summary>
-    public Task SetSoftwareUpdateInboxAsync(string operation, CancellationToken ct = default)
+    public async Task SetSoftwareUpdateInboxAsync(string operation, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.SystemUpdate, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["operation"] = operation };
-        return _protocol.PostAsync("ctrl/system/softwareupdateinbox", form, ct);
+        await _protocol.PostAsync("ctrl/system/softwareupdateinbox", form, ct).ConfigureAwait(false);
     }
 
     /// <summary>读取控制器诊断资源原始内容；没有诊断数据时控制器会报错。</summary>
@@ -139,37 +142,49 @@ public sealed partial class RwsClient
             new Dictionary<string, string>(item.Values, StringComparer.OrdinalIgnoreCase));
     }
 
-    /// <summary>复位安全控制器。极高风险。</summary>
-    public Task ResetSafetyControllerAsync(CancellationToken ct = default) =>
-        _protocol.PostAsync("ctrl/safety/reset", null, ct);
-
-    /// <summary>验证安全配置。极高风险。</summary>
-    public Task ValidateSafetyConfigurationAsync(string validatedBy, CancellationToken ct = default)
+    /// <summary>复位安全控制器。极高风险，建议通过 RwsSafetyAdminClient 调用。</summary>
+    public async Task ResetSafetyControllerAsync(CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.SafetyOperation, ct).ConfigureAwait(false);
+        await _protocol.PostAsync("ctrl/safety/reset", null, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>验证安全配置。极高风险，建议通过 RwsSafetyAdminClient 调用。</summary>
+    public async Task ValidateSafetyConfigurationAsync(string validatedBy, CancellationToken ct = default)
+    {
+        await EnsureOperationReadyAsync(RwsOperationType.SafetyOperation, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["validated-by"] = validatedBy };
-        return _protocol.PostAsync("ctrl/safety/validate", form, ct);
+        await _protocol.PostAsync("ctrl/safety/validate", form, ct).ConfigureAwait(false);
     }
 
     /// <summary>取消安全配置验证。极高风险。</summary>
-    public Task InvalidateSafetyConfigurationAsync(CancellationToken ct = default) =>
-        _protocol.PostAsync("ctrl/safety/invalidate", null, ct);
-
-    /// <summary>锁定安全控制器。极高风险。</summary>
-    public Task LockSafetyControllerAsync(string lockedBy, CancellationToken ct = default)
+    public async Task InvalidateSafetyConfigurationAsync(CancellationToken ct = default)
     {
-        var form = new Dictionary<string, string> { ["locked-by"] = lockedBy };
-        return _protocol.PostAsync("ctrl/safety/lock", form, ct);
+        await EnsureOperationReadyAsync(RwsOperationType.SafetyOperation, ct).ConfigureAwait(false);
+        await _protocol.PostAsync("ctrl/safety/invalidate", null, ct).ConfigureAwait(false);
     }
 
-    /// <summary>解锁安全控制器。极高风险。</summary>
-    public Task UnlockSafetyControllerAsync(CancellationToken ct = default) =>
-        _protocol.PostAsync("ctrl/safety/unlock", null, ct);
+    /// <summary>锁定安全控制器。极高风险，建议通过 RwsSafetyAdminClient 调用。</summary>
+    public async Task LockSafetyControllerAsync(string lockedBy, CancellationToken ct = default)
+    {
+        await EnsureOperationReadyAsync(RwsOperationType.SafetyOperation, ct).ConfigureAwait(false);
+        var form = new Dictionary<string, string> { ["locked-by"] = lockedBy };
+        await _protocol.PostAsync("ctrl/safety/lock", form, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>解锁安全控制器。极高风险，建议通过 RwsSafetyAdminClient 调用。</summary>
+    public async Task UnlockSafetyControllerAsync(CancellationToken ct = default)
+    {
+        await EnsureOperationReadyAsync(RwsOperationType.SafetyOperation, ct).ConfigureAwait(false);
+        await _protocol.PostAsync("ctrl/safety/unlock", null, ct).ConfigureAwait(false);
+    }
 
     /// <summary>确认安全控制器同步。极高风险。</summary>
-    public Task AcknowledgeSafetySyncAsync(int index, CancellationToken ct = default)
+    public async Task AcknowledgeSafetySyncAsync(int index, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.SafetyOperation, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string> { ["index"] = index.ToString() };
-        return _protocol.PostAsync("ctrl/safety/syncack", form, ct);
+        await _protocol.PostAsync("ctrl/safety/syncack", form, ct).ConfigureAwait(false);
     }
 
     // ── 控制器注册表 / 选项 / 特性 ────────────────────────────────────────
@@ -204,14 +219,15 @@ public sealed partial class RwsClient
     // ── 文件压缩 ──────────────────────────────────────────────────────────
 
     /// <summary>在控制器文件系统中压缩文件或目录。</summary>
-    public Task CompressAsync(string sourcePath, string destinationPath, CancellationToken ct = default)
+    public async Task CompressAsync(string sourcePath, string destinationPath, CancellationToken ct = default)
     {
+        await EnsureOperationReadyAsync(RwsOperationType.FileWrite, ct).ConfigureAwait(false);
         var form = new Dictionary<string, string>
         {
             ["srcpath"] = sourcePath,
             ["dstpath"] = destinationPath
         };
-        return _protocol.PostAsync("ctrl/compress", form, ct);
+        await _protocol.PostAsync("ctrl/compress", form, ct).ConfigureAwait(false);
     }
 
     private async Task<IReadOnlyList<string>> GetNameListAsync(string resource, CancellationToken ct)

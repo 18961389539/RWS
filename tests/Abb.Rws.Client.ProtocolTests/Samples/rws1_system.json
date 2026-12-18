@@ -1,0 +1,19 @@
+{
+  "_links": {
+    "self": { "href": "http://127.0.0.1/rw/system?json=1" }
+  },
+  "_embedded": {
+    "_state": [
+      {
+        "_type": "sys-system",
+        "_title": "system",
+        "name": "IRC5",
+        "major": 6,
+        "minor": 8,
+        "build": 0,
+        "revision": 0,
+        "rwversion": "6.08.0134"
+      }
+    ]
+  }
+}
